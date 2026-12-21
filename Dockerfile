@@ -1,4 +1,4 @@
-FROM dbeaver/cloudbeaver:26.3.0
+FROM dbeaver/cloudbeaver:26.3.1
 
 COPY conf/ /opt/cloudbeaver/conf/
 COPY entrypoint.sh /opt/cloudbeaver/entrypoint.sh
