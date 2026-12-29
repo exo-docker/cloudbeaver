@@ -183,6 +183,59 @@ case "$(jq -r '.errors[0].message // empty' <<<"${out}")" in
   *) fail "local login was not rejected: ${out}";;
 esac
 
+echo "== Reverse proxy mode"
+docker rm -f "${CB}" >/dev/null
+docker run -d --name "${CB}" --network "${NET}" -e CB_SERVER_NAME=smoke \
+  -e CLOUDBEAVER_REVERSE_PROXY_ENABLED=true \
+  -e CLOUDBEAVER_REVERSE_PROXY_LOGOUT_URL=/signout \
+  "${IMAGE}" >/dev/null || exit 2
+ready=0
+for i in $(seq 1 60); do
+  docker exec "${CB}" curl -sf localhost:8978/cloudbeaver/status >/dev/null 2>&1 && { ready=1; break; }
+  sleep 2
+done
+[ "${ready}" -eq 1 ] || abort "the server did not start in reverse proxy mode"
+sleep 3
+
+proxy_session() { # team header value, graphql query -> answer of the query in a session with the identity headers
+  local jar="/tmp/jar.$RANDOM" q
+  for q in 'mutation{ openSession{ valid } }' "$2"; do
+    jq -nc --arg q "${q}" '{query:$q}' | docker exec -i "${CB}" curl -s -b "${jar}" -c "${jar}" -H 'X-User: jane' \
+      -H "X-Team: $1" -H 'content-type: application/json' -d @- localhost:8978/cloudbeaver/api/gql >"${WORK}/answer.json"
+  done
+  cat "${WORK}/answer.json"
+}
+
+out="$(gql '{ serverConfig { enabledAuthProviders } }')"
+check "only the reverse proxy is enabled" '["reverseProxy"]' "$(jq -c '.data.serverConfig.enabledAuthProviders' <<<"${out}")"
+check "no header, no user" "null" "$(gql '{ activeUser { userId } }' | jq -c '.data.activeUser')"
+out="$(proxy_session admin 'query{ activeUser { userId teams { teamId } } }')"
+check "user comes from the header" "jane" "$(jq -r '.data.activeUser.userId' <<<"${out}")"
+check "admin team comes from the header" "true" "$(jq -r '[.data.activeUser.teams[].teamId] | contains(["admin"])' <<<"${out}")"
+out="$(proxy_session user 'query{ activeUser { teams { teamId } } }')"
+check "admin team is revoked by the header" "false" "$(jq -r '[.data.activeUser.teams[].teamId] | contains(["admin"])' <<<"${out}")"
+out="$(proxy_session user 'query{ authLogoutExtended { redirectLinks { url } } }')"
+check "logout redirects to the configured url" "/signout" "$(jq -r '.data.authLogoutExtended.redirectLinks[0].url' <<<"${out}")"
+
+echo "== Switching the flag on a persisted workspace"
+VOL="cbsmoke-vol-${SUFFIX}"
+providers_with() { # value of the flag -> enabled providers after a start on the same workspace
+  docker rm -f "${CB}" >/dev/null 2>&1
+  docker run -d --name "${CB}" --network "${NET}" -v "${VOL}:/opt/cloudbeaver/workspace" -e CB_SERVER_NAME=smoke \
+    -e CLOUDBEAVER_REVERSE_PROXY_ENABLED="$1" "${IMAGE}" >/dev/null || return 1
+  for i in $(seq 1 60); do
+    docker exec "${CB}" curl -sf localhost:8978/cloudbeaver/status >/dev/null 2>&1 && break
+    sleep 2
+  done
+  sleep 3
+  gql '{ serverConfig { enabledAuthProviders } }' | jq -c '.data.serverConfig.enabledAuthProviders'
+}
+providers_with false >/dev/null
+check "flag turned on" '["reverseProxy"]' "$(providers_with true)"
+check "flag turned off again" '["ldap"]' "$(providers_with false)"
+docker rm -f "${CB}" >/dev/null 2>&1
+docker volume rm "${VOL}" >/dev/null
+
 echo
 if [ "${FAILED}" -eq 0 ]; then echo "SMOKE TEST PASSED"; else echo "SMOKE TEST FAILED"; docker logs "${CB}" 2>&1 | grep -i "entrypoint\|ldap\|error" | tail -30; fi
 exit "${FAILED}"

@@ -1,7 +1,8 @@
 # CloudBeaver eXo image
 
 `dbeaver/cloudbeaver` plus a minimal configuration (no pre-built workspace): LDAP-only login, no anonymous access,
-no custom connections. The first-run wizard is skipped by the `CB_*` variables.
+no custom connections. A reverse proxy
+login can replace LDAP (see below). The first-run wizard is skipped by the `CB_*` variables.
 
 Connections are provided by mounting a `data-sources.json` on
 `/opt/cloudbeaver/workspace/GlobalConfiguration/.dbeaver/data-sources.json`.
@@ -22,6 +23,22 @@ Set `CLOUDBEAVER_APP_GRANT_CONNECTIONS_ACCESS_TO_ANONYMOUS_TEAM=true` so every l
 The group binding cannot be declared in CloudBeaver config files, so `entrypoint.sh` sets it through the admin API on
 startup using the bootstrap admin, then restarts the server once with the `local` auth provider removed, so only LDAP
 remains (first start takes about twice as long). Groups are matched by full DN through the `member` attribute.
+
+## Reverse proxy login
+With `CLOUDBEAVER_REVERSE_PROXY_ENABLED=true` CloudBeaver shows no login page: a proxy in front of it authenticates
+the user and sends the identity in headers. It is then the only auth provider, the `CLOUDBEAVER_LDAP_*` variables
+are not used.
+
+| Variable | Purpose |
+|---|---|
+| `CLOUDBEAVER_REVERSE_PROXY_USER_HEADER` | Header holding the user name (default `X-User`) |
+| `CLOUDBEAVER_REVERSE_PROXY_TEAM_HEADER` | Header holding the team ids, `\|` separated (default `X-Team`) |
+| `CLOUDBEAVER_REVERSE_PROXY_LOGOUT_URL` | Where the Logout button sends the browser (default none) |
+
+**The headers are trusted as they are.** Only the proxy must be able to reach the port, and it must set or remove
+every identity header of the client request (`X-User`, `X-Team`, `X-Role`, `X-Role-TE`, `X-First-name`,
+`X-Last-name`, `X-Full-name`). Send the team header on every request (e.g. `user`): without it CloudBeaver keeps
+the teams it stored before.
 
 ## Tags and releases
 - Version tags are `<upstream version>-<revision>`, e.g. `26.2.2-0`: the upstream CloudBeaver version the image is

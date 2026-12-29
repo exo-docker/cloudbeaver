@@ -5,7 +5,10 @@
 # admin API. The built-in local admin (CB_ADMIN_NAME / CB_ADMIN_PASSWORD) is used once for that, then the
 # server is restarted with the local auth provider removed so only LDAP remains.
 #
+# With CLOUDBEAVER_REVERSE_PROXY_ENABLED=true there is no binding to do: the reverse proxy is the only auth provider.
+#
 # Env:
+#   CLOUDBEAVER_REVERSE_PROXY_ENABLED  true to trust the identity headers of a reverse proxy instead of local/LDAP logins
 #   CLOUDBEAVER_LDAP_ADMIN_GROUP  Full DN of the LDAP group granted the Admin team (binding skipped if unset)
 #   CLOUDBEAVER_LDAP_ENABLE_SSL   true to connect to LDAP over ldaps
 #   CB_ADMIN_NAME                 Bootstrap admin user (default: cbadmin)
@@ -88,6 +91,29 @@ fi
 export CB_ADMIN_PASSWORD
 
 trap 'STOPPING=1; kill -TERM "${SERVER_PID}" 2>/dev/null' TERM INT
+
+# A persisted workspace has its own copy of the configuration, which takes precedence over conf/
+set_auth_providers() { # providers, as a JSON array content
+  local conf
+  for conf in conf/cloudbeaver.conf "${RUNTIME_CONF}"; do
+    [ -f "${conf}" ] || continue
+    sed -z -i "s/\(enabledAuthProviders\"\?\): *\[[^]]*\]/\1: [$1]/" "${conf}"
+    grep -q "enabledAuthProviders" "${conf}" || return 1
+  done
+}
+
+# Replaces the local and LDAP logins: anyone able to reach the port directly can claim any identity
+if [ "${CLOUDBEAVER_REVERSE_PROXY_ENABLED:-false}" = "true" ]; then
+  if ! set_auth_providers '"reverseProxy"' || ! grep -q 'enabledAuthProviders: \["reverseProxy"\]' conf/cloudbeaver.conf; then
+    log "cannot enable the reverse proxy authentication"
+    exit 1
+  fi
+  # The teams come from the proxy
+  unset CLOUDBEAVER_LDAP_ADMIN_GROUP
+elif [ -f "${RUNTIME_CONF}" ] && grep -qz 'enabledAuthProviders": *\[[^]]*"reverseProxy"' "${RUNTIME_CONF}"; then
+  # The flag was removed: stop trusting the headers
+  set_auth_providers '"ldap"' || exit 1
+fi
 
 start_server "$@"
 
